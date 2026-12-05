@@ -61,7 +61,7 @@ drop_caches() {
 # Helper: get all services defined in docker compose file
 get_compose_services() {
     if [ -f "$COMPOSE_FILE" ]; then
-        sed -n '/^services:/,/^[a-z]/p' "$COMPOSE_FILE" | grep -E '^  [a-zA-Z0-9_-]+:' | tr -d ' :\r'
+        sed -n '/^services:/,/^[a-z]/p' "$COMPOSE_FILE" | grep -E '^  [a-zA-Z0-9_-]+:' | tr -d ' :\r' | sort -f
     fi
 }
 
@@ -70,7 +70,7 @@ stop_containers() {
     print_header
     echo -e "${BOLD}Select a running container to stop:${NC}\n"
 
-    mapfile -t RUNNING_CONTAINERS < <(docker ps --format "{{.Names}}" | tr -d '\r')
+    mapfile -t RUNNING_CONTAINERS < <(docker ps --format "{{.Names}}" | tr -d '\r' | sort -f)
 
     if [ ${#RUNNING_CONTAINERS[@]} -eq 0 ]; then
         echo -e "${YELLOW}No running containers found.${NC}"
@@ -234,7 +234,7 @@ stream_container_logs() {
         echo -e "${BOLD}Select container to view logs (Ctrl+C to return to menu):${NC}\n"
     fi
 
-    mapfile -t ALL_CONTAINERS < <(docker ps -a --format "{{.Names}}" | tr -d '\r')
+    mapfile -t ALL_CONTAINERS < <(docker ps -a --format "{{.Names}}" | tr -d '\r' | sort -f)
 
     if [ ${#ALL_CONTAINERS[@]} -eq 0 ]; then
         echo -e "${YELLOW}No containers found.${NC}"
@@ -324,7 +324,7 @@ clear_and_view_logs() {
 show_status() {
     print_header
     echo -e "${BOLD}=== Docker Containers ===${NC}"
-    docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+    docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" | awk 'NR==1{print; next} {print}' | sort -f -k1,1
     echo ""
     echo -e "${BOLD}=== System Memory ===${NC}"
     free -h
