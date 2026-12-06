@@ -61,7 +61,7 @@ drop_caches() {
 # Helper: get all services defined in docker compose file
 get_compose_services() {
     if [ -f "$COMPOSE_FILE" ]; then
-        sed -n '/^services:/,/^[a-z]/p' "$COMPOSE_FILE" | grep -E '^  [a-zA-Z0-9_-]+:' | tr -d ' :\r' | sort -f
+        sed -n '/^services:/,/^[a-z]/p' "$COMPOSE_FILE" | grep -E '^  [a-zA-Z0-9_-]+:' | tr -d ' :\r'
     fi
 }
 
@@ -70,7 +70,7 @@ stop_containers() {
     print_header
     echo -e "${BOLD}Select a running container to stop:${NC}\n"
 
-    mapfile -t RUNNING_CONTAINERS < <(docker ps --format "{{.Names}}" | tr -d '\r' | sort -f)
+    mapfile -t RUNNING_CONTAINERS < <(docker ps --format "{{.Names}}" | tr -d '\r' | sort)
 
     if [ ${#RUNNING_CONTAINERS[@]} -eq 0 ]; then
         echo -e "${YELLOW}No running containers found.${NC}"
@@ -107,7 +107,7 @@ start_container() {
     print_header
     echo -e "${BOLD}Select a service to start (docker compose up -d):${NC}\n"
 
-    mapfile -t SERVICES < <(get_compose_services)
+    mapfile -t SERVICES < <(get_compose_services | sort)
 
     if [ ${#SERVICES[@]} -eq 0 ]; then
         echo -e "${RED}No services found in compose file.${NC}"
@@ -147,7 +147,7 @@ restart_container() {
     print_header
     echo -e "${BOLD}Select a service to restart (Stop -> Drop Cache -> Start):${NC}\n"
 
-    mapfile -t SERVICES < <(get_compose_services)
+    mapfile -t SERVICES < <(get_compose_services | sort)
 
     for i in "${!SERVICES[@]}"; do
         SVC="${SERVICES[$i]}"
@@ -188,7 +188,7 @@ build_and_start() {
     print_header
     echo -e "${BOLD}Select a service to rebuild and start:${NC}\n"
 
-    mapfile -t SERVICES < <(get_compose_services)
+    mapfile -t SERVICES < <(get_compose_services | sort)
 
     for i in "${!SERVICES[@]}"; do
         printf "  [%2d] %s\n" "$((i+1))" "${SERVICES[$i]}"
@@ -234,7 +234,7 @@ stream_container_logs() {
         echo -e "${BOLD}Select container to view logs (Ctrl+C to return to menu):${NC}\n"
     fi
 
-    mapfile -t ALL_CONTAINERS < <(docker ps -a --format "{{.Names}}" | tr -d '\r' | sort -f)
+    mapfile -t ALL_CONTAINERS < <(docker ps -a --format "{{.Names}}" | tr -d '\r' | sort)
 
     if [ ${#ALL_CONTAINERS[@]} -eq 0 ]; then
         echo -e "${YELLOW}No containers found.${NC}"
@@ -324,7 +324,7 @@ clear_and_view_logs() {
 show_status() {
     print_header
     echo -e "${BOLD}=== Docker Containers ===${NC}"
-    docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" | awk 'NR==1{print; next} {print}' | sort -f -k1,1
+    docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
     echo ""
     echo -e "${BOLD}=== System Memory ===${NC}"
     free -h
