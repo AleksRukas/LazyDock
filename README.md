@@ -34,6 +34,8 @@ docker compose --profile manual up -d my-insanely-long-container-name-prod
 | 📜 | **Lazy Log Viewer** | Tails the last 100 lines and follows live output with a single keypress. |
 | 🧼 | **The Log Purge & Follow** | Truncates bloated Docker JSON log files to `0 bytes` in-place (`truncate -s 0`) and starts streaming fresh logs from clean slate. |
 | 📊 | **Vitals Glance** | Instant container status table + host memory breakdown. |
+| 🗺️ | **Compose File From Anywhere** | Pass any `docker-compose.yaml` path on the server — CLI argument or `LAZYDOCK_COMPOSE_FILE` env var. No need to copy the script next to your compose file. |
+| 📂 | **Scan & Select** | Can't remember where you put that compose file? LazyDock scans your `$HOME` (depth ≤ 4) for `docker-compose.y(a)ml` / `compose.y(a)ml` and lets you pick one from a menu. Happens automatically at startup if no compose file is found near the script, or anytime via menu `[9]`. |
 
 ---
 
@@ -44,6 +46,7 @@ docker compose --profile manual up -d my-insanely-long-container-name-prod
          🦥 LazyDock - Minimum Effort Docker          
 ======================================================
 Project Directory: /your/project/dir
+Compose File:      /your/project/dir/docker-compose.yaml
 
 Actions:
   [1] 🛑 Stop running container(s)
@@ -54,10 +57,32 @@ Actions:
   [6] 📜 View Container Logs (-f --tail 100)
   [7] 🧼 Clear Container Log & Stream Fresh Logs
   [8] 📊 Show Status (Containers & Memory)
+  [9] 📂 Scan for Compose Files (pick a different one)
   [q] 🚪 Exit
 
-Enter your choice [1-8 or q]: 
+Enter your choice [1-9 or q]: 
 ```
+
+If no compose file is resolved at startup (or via menu `[9]`), you'll land on the scanner screen instead:
+
+```text
+======================================================
+         🦥 LazyDock - Minimum Effort Docker          
+======================================================
+Project Directory: /your/script/dir
+Compose File:      
+
+Scanning /your/home for docker compose files (max depth 4)...
+
+  [1] 🐳 /your/home/github/myapp/docker-compose.yml
+  [2] 🐳 /your/home/projects/stack/compose.yaml
+
+  [b] Back to main menu
+
+Enter choice: 
+```
+
+Picking a file drops you straight into the main menu — the chosen path appears under `Compose File:`.
 
 ---
 
@@ -71,13 +96,38 @@ Drop `lazydock.sh` right next to your `docker-compose.yaml` (or `docker-compose.
 ./lazydock.sh
 ```
 
+Or point LazyDock at a compose file anywhere on the server:
+
+```bash
+./lazydock.sh /srv/apps/myapp/docker-compose.yaml
+```
+
+No compose file around? No problem — LazyDock scans your `$HOME` and lets you pick one from a menu (see below).
+
 *(Tip: Add `alias ldock="./lazydock.sh"` to your `~/.bashrc` or `~/.zshrc` to achieve maximum sloth status).*
 
 ---
 
 ## ⚙️ Configuration (Optional)
 
-LazyDock automatically detects `docker-compose.yaml` or `docker-compose.yml` in its current directory.
+### Compose File
+
+LazyDock automatically detects `docker-compose.yaml` or `docker-compose.yml` next to the script. To use a compose file from anywhere on the server, supply it in either way (CLI argument wins):
+
+```bash
+# As an argument (relative paths resolve against the directory you launch from)
+./lazydock.sh /opt/stacks/myapp/docker-compose.yml
+
+# Or via environment variable
+export LAZYDOCK_COMPOSE_FILE="/opt/stacks/myapp/docker-compose.yml"
+./lazydock.sh
+```
+
+If the supplied file doesn't exist, LazyDock exits immediately with a usage hint instead of silently misbehaving. All actions (start, restart, rebuild, logs, service listing) operate on the selected file.
+
+If no compose file is found (no argument, no env var, none next to the script), LazyDock scans `$HOME` for `docker-compose.yaml`, `docker-compose.yml`, `compose.yaml`, and `compose.yml` (max depth 4, skipping heavy dirs like `node_modules` and `.git`) and shows you a numbered list to pick from. You can also trigger this scan anytime with menu option `[9]` to switch to a different compose file mid-session.
+
+### Profiles
 
 If your services use Docker Compose **Profiles**, LazyDock defaults to `manual`. You can override this anytime:
 
@@ -99,6 +149,8 @@ sudo truncate -s 0 /var/lib/docker/containers/<id>/<id>-json.log
 ```
 
 This instantly wipes the file on disk without stopping the container or breaking Docker's active file descriptor, then immediately starts tailing new output.
+
+> Note: this assumes Docker's default `json-file` logging driver. With other drivers (e.g. `local` with rotation), prefer letting Docker rotate logs via `logging.options.max-size` in your compose file.
 
 ---
 

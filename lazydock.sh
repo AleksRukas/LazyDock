@@ -5,19 +5,21 @@
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ORIG_DIR="$PWD"
 cd "$SCRIPT_DIR" || exit 1
 
-# Detect docker-compose.yaml or docker-compose.yml
-if [ -f "$SCRIPT_DIR/docker-compose.yaml" ]; then
-    COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yaml"
-elif [ -f "$SCRIPT_DIR/docker-compose.yml" ]; then
-    COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
-else
-    COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yaml"
-fi
+# Compose file resolution order:
+#   1. CLI argument:  ./lazydock.sh /path/to/docker-compose.yaml
+#   2. Env variable:  LAZYDOCK_COMPOSE_FILE=/path/to/docker-compose.yaml
+#   3. Auto-detect:   docker-compose.yaml / docker-compose.yml next to the script
+#   4. Interactive:   scan $HOME and pick one (menu [9], or automatic fallback at startup)
+ARG_COMPOSE="${1:-}"
+ENV_COMPOSE="${LAZYDOCK_COMPOSE_FILE:-}"
 
-# Compose profiles to include (override via: export COMPOSE_PROFILES="myprofile")
-PROFILES="${COMPOSE_PROFILES:-manual}"
+ARG_COMPOSE="${ARG_COMPOSE/#\~/$HOME}"
+ENV_COMPOSE="${ENV_COMPOSE/#\~/$HOME}"
+[[ -n "$ARG_COMPOSE" && "$ARG_COMPOSE" != /* ]] && ARG_COMPOSE="$ORIG_DIR/$ARG_COMPOSE"
+[[ -n "$ENV_COMPOSE" && "$ENV_COMPOSE" != /* ]] && ENV_COMPOSE="$ORIG_DIR/$ENV_COMPOSE"
 
 # Colors
 RED='\033[0;31m'
@@ -28,13 +30,66 @@ CYAN='\033[0;36m'
 BOLD='\033[1m'
 NC='\033[0m' # No Color
 
+# Helper: find compose files under a root directory (deduped by realpath)
+find_compose_files() {
+    local root="$1" seen=" " f rp
+    while IFS= read -r f; do
+        rp="$(realpath -m -- "$f" 2>/dev/null || printf '%s' "$f")"
+        [[ "$seen" == *"|$rp|"* ]] && continue
+        seen+="|$rp|"
+        printf '%s\n' "$f"
+    done < <(find "$root" -maxdepth 4 \
+        \( -name node_modules -o -name .git -o -name .cache -o -name .npm -o -name .cargo -o -name .venv -o -name .docker -o -name .local -o -name vendor -o -name .obsidian \) -prune -o \
+        -type f \( -name 'docker-compose.yaml' -o -name 'docker-compose.yml' -o -name 'compose.yaml' -o -name 'compose.yml' \) -print 2>/dev/null)
+}
+
+# Helper: scan $HOME for compose files and let the user pick one
+# Args: $1 = "startup" (exit if nothing found/selected) or "menu" (return to main menu)
+scan_and_select_compose() {
+    local mode="${1:-menu}" choice
+    while true; do
+        print_header
+        echo -e "${BOLD}Scanning $HOME for docker compose files (max depth 4)...${NC}\n"
+
+        mapfile -t FOUND < <(find_compose_files "$HOME" | sort)
+
+        if [ ${#FOUND[@]} -eq 0 ]; then
+            echo -e "${YELLOW}No compose files found under $HOME.${NC}"
+            if [ "$mode" == "startup" ]; then
+                echo "Usage: $0 [path/to/docker-compose.yaml]"
+                echo "   or: LAZYDOCK_COMPOSE_FILE=/path/to/docker-compose.yaml $0"
+                exit 1
+            fi
+            pause
+            return 1
+        fi
+
+        for i in "${!FOUND[@]}"; do
+            printf "  ${CYAN}[%d]${NC} 🐳 %s\n" "$((i+1))" "${FOUND[$i]}"
+        done
+        echo ""
+        echo -e "  ${CYAN}[b]${NC} Back to main menu"
+        echo ""
+
+        read -rp "Enter choice: " choice
+
+        if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#FOUND[@]}" ]; then
+            COMPOSE_FILE="${FOUND[$((choice-1))]}"
+            return 0
+        elif [ "$choice" == "b" ] || [ "$choice" == "B" ]; then
+            return 1
+        fi
+    done
+}
+
 # Helper: print banner
 print_header() {
-    clear
+    [ -t 1 ] && clear
     echo -e "${CYAN}${BOLD}======================================================${NC}"
     echo -e "${CYAN}${BOLD}         🦥 LazyDock - Minimum Effort Docker          ${NC}"
     echo -e "${CYAN}${BOLD}======================================================${NC}"
     echo -e "${BLUE}Project Directory:${NC} $SCRIPT_DIR"
+    echo -e "${BLUE}Compose File:${NC}      $COMPOSE_FILE"
     echo ""
 }
 
@@ -42,6 +97,39 @@ print_header() {
 pause() {
     echo ""
     read -rp "Press [Enter] to return to menu..."
+}
+
+# Resolve compose file: CLI argument > env variable > auto-detect next to script
+if [ -n "$ARG_COMPOSE" ]; then
+    COMPOSE_FILE="$ARG_COMPOSE"
+elif [ -n "$ENV_COMPOSE" ]; then
+    COMPOSE_FILE="$ENV_COMPOSE"
+elif [ -f "$SCRIPT_DIR/docker-compose.yaml" ]; then
+    COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yaml"
+elif [ -f "$SCRIPT_DIR/docker-compose.yml" ]; then
+    COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
+else
+    COMPOSE_FILE=""
+fi
+
+if [ -n "$COMPOSE_FILE" ] && [ ! -f "$COMPOSE_FILE" ]; then
+    echo -e "${RED}✗ Compose file not found: $COMPOSE_FILE${NC}"
+    echo "Usage: $0 [path/to/docker-compose.yaml]"
+    echo "   or: LAZYDOCK_COMPOSE_FILE=/path/to/docker-compose.yaml $0"
+    exit 1
+fi
+
+# No compose file found near the script: fall back to interactive scan of $HOME
+if [ -z "$COMPOSE_FILE" ]; then
+    scan_and_select_compose "startup"
+fi
+
+# Compose profiles to include (override via: export COMPOSE_PROFILES="myprofile")
+PROFILES="${COMPOSE_PROFILES:-manual}"
+
+# Helper: run docker compose against the selected compose file
+dc() {
+    docker compose -f "$COMPOSE_FILE" --profile "$PROFILES" "$@"
 }
 
 # 1. Drop Caches
@@ -61,8 +149,14 @@ drop_caches() {
 # Helper: get all services defined in docker compose file
 get_compose_services() {
     if [ -f "$COMPOSE_FILE" ]; then
-        sed -n '/^services:/,/^[a-z]/p' "$COMPOSE_FILE" | grep -E '^  [a-zA-Z0-9_-]+:' | tr -d ' :\r'
+        docker compose -f "$COMPOSE_FILE" --profile "$PROFILES" config --services 2>/dev/null \
+            || sed -n '/^services:/,/^[a-z]/p' "$COMPOSE_FILE" | grep -E '^  [a-zA-Z0-9_-]+:' | tr -d ' :\r'
     fi
+}
+
+# Helper: check whether a compose service is currently running
+is_service_running() {
+    dc ps --services --status running 2>/dev/null | grep -qx "$1"
 }
 
 # 2. Stop running container(s)
@@ -117,7 +211,7 @@ start_container() {
 
     for i in "${!SERVICES[@]}"; do
         SVC="${SERVICES[$i]}"
-        if docker ps --format '{{.Names}}' | grep -q "^${SVC}$"; then
+        if is_service_running "$SVC"; then
             STATUS="${GREEN}[RUNNING]${NC}"
         else
             STATUS="${RED}[STOPPED]${NC}"
@@ -133,7 +227,7 @@ start_container() {
     if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#SERVICES[@]}" ]; then
         TARGET="${SERVICES[$((choice-1))]}"
         echo -e "\n${YELLOW}Starting $TARGET...${NC}"
-        if docker compose --profile "$PROFILES" up -d "$TARGET"; then
+        if dc up -d "$TARGET"; then
             echo -e "\n${GREEN}✓ $TARGET started successfully.${NC}"
         else
             echo -e "\n${RED}✗ Failed to start $TARGET.${NC}"
@@ -149,9 +243,15 @@ restart_container() {
 
     mapfile -t SERVICES < <(get_compose_services | sort)
 
+    if [ ${#SERVICES[@]} -eq 0 ]; then
+        echo -e "${RED}No services found in compose file.${NC}"
+        pause
+        return
+    fi
+
     for i in "${!SERVICES[@]}"; do
         SVC="${SERVICES[$i]}"
-        if docker ps --format '{{.Names}}' | grep -q "^${SVC}$"; then
+        if is_service_running "$SVC"; then
             STATUS="${GREEN}[RUNNING]${NC}"
         else
             STATUS="${RED}[STOPPED]${NC}"
@@ -167,14 +267,14 @@ restart_container() {
     if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#SERVICES[@]}" ]; then
         TARGET="${SERVICES[$((choice-1))]}"
         echo -e "\n${YELLOW}[1/3] Stopping $TARGET if running...${NC}"
-        docker stop "$TARGET" 2>/dev/null || docker compose --profile "$PROFILES" stop "$TARGET"
+        dc stop "$TARGET" 2>/dev/null
 
         echo -e "\n${YELLOW}[2/3] Dropping caches before launch...${NC}"
         sync
         sudo sysctl -w vm.drop_caches=3
 
         echo -e "\n${YELLOW}[3/3] Starting $TARGET...${NC}"
-        if docker compose --profile "$PROFILES" up -d "$TARGET"; then
+        if dc up -d "$TARGET"; then
             echo -e "\n${GREEN}✓ Restart complete for $TARGET.${NC}"
         else
             echo -e "\n${RED}✗ Failed to restart $TARGET.${NC}"
@@ -189,6 +289,12 @@ build_and_start() {
     echo -e "${BOLD}Select a service to rebuild and start:${NC}\n"
 
     mapfile -t SERVICES < <(get_compose_services | sort)
+
+    if [ ${#SERVICES[@]} -eq 0 ]; then
+        echo -e "${RED}No services found in compose file.${NC}"
+        pause
+        return
+    fi
 
     for i in "${!SERVICES[@]}"; do
         printf "  [%2d] %s\n" "$((i+1))" "${SERVICES[$i]}"
@@ -210,14 +316,14 @@ build_and_start() {
 
         if [ "$bchoice" == "1" ]; then
             echo -e "\n${YELLOW}Building and starting $TARGET...${NC}"
-            docker compose --profile "$PROFILES" up -d --build "$TARGET"
+            dc up -d --build "$TARGET"
             echo -e "${GREEN}✓ Done.${NC}"
             pause
         elif [ "$bchoice" == "2" ]; then
             echo -e "\n${YELLOW}Clean building $TARGET (--no-cache)...${NC}"
-            docker compose --profile "$PROFILES" build --no-cache "$TARGET"
+            dc build --no-cache "$TARGET"
             echo -e "${YELLOW}Starting $TARGET...${NC}"
-            docker compose --profile "$PROFILES" up -d "$TARGET"
+            dc up -d "$TARGET"
             echo -e "${GREEN}✓ Done.${NC}"
             pause
         fi
@@ -346,9 +452,10 @@ main() {
         echo -e "  ${CYAN}[6]${NC} 📜 View Container Logs (-f --tail 100)"
         echo -e "  ${CYAN}[7]${NC} 🧼 Clear Container Log & Stream Fresh Logs"
         echo -e "  ${CYAN}[8]${NC} 📊 Show Status (Containers & Memory)"
+        echo -e "  ${CYAN}[9]${NC} 📂 Scan for Compose Files (pick a different one)"
         echo -e "  ${CYAN}[q]${NC} 🚪 Exit"
         echo ""
-        read -rp "Enter your choice [1-8 or q]: " option
+        read -rp "Enter your choice [1-9 or q]: " option
 
         case "$option" in
             1) stop_containers ;;
@@ -359,7 +466,8 @@ main() {
             6) view_logs ;;
             7) clear_and_view_logs ;;
             8) show_status ;;
-            q|Q) 
+            9) scan_and_select_compose "menu" ;;
+            q|Q)
                 echo -e "\n${GREEN}Exiting. Stay lazy! 🦥${NC}\n"
                 exit 0 
                 ;;
